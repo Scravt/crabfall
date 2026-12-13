@@ -324,18 +324,18 @@ Each slice works end to end before moving on to the next. Closing it updates the
 
 **v0.2.0** (24 Oct 2026): slices 14 to 25. A real HTTP client (cookies, redirects, compression, forms), what the server says in a 429, English and Spanish, stopping and watching live, the TUI with history, comparison and help, the bandwidth diagnosis, `pick: unique`, the fixed baseline run, and the agent asking for the run with `--ask` while a person confirms it in a window, on Windows and Linux.
 
+**v0.3.0** (13 Dec 2026): slices 26 to 30. Where a slow step's time goes, saturation with fixed VUs by comparing runs, diagnosis settings, the MCP server, and the diagnosis at a distance after the remote tests; release binaries for Linux, Windows and macOS. The importers moved to the backlog: v0.3.0 is a deliberate stopping point, with the core complete.
+
 **Still open** (real tests; the code is done):
 - ~~Against a remote server: real TLS (1), compression behind Caddy (14) and the bandwidth diagnosis over a real link (20).~~ Done on Oracle Cloud, slice 30 (13 Dec 2026).
+- The MCP server with a real client and a person confirming a `request_run` (29): it needs a session with a client the author can run; tested over stdio meanwhile.
 - The skill in a fresh Claude Code session, which loads it on its own (2).
 - The TUI with someone who doesn't know it (23), for later.
 
-## Next version (v0.3)
-
-- **MCP server:** `crabfall mcp`, slice 29 ([ADR-019](adr/ADR-019-mcp.md)); the test with a real client is pending.
-- **Importers:** OpenAPI, curl, Postman.
-- **Diagnosis rules:** the [comparative study](studies/diagnosis-comparison.md) (k6, Gatling, NeoLoad, LoadRunner, Azure, Locust, JMeter, Artillery, Dynatrace) is done (24 Oct 2026), and its recommendations were accepted ([ADR-018](adr/ADR-018-diagnosis-v03.md)): deterministic rules; server vs payload (`time_split`, slice 26); turning rules off and tuning a few named margins, recorded in the results; contagion between steps if there's time, and best practices as `validate` warnings; no custom rules. Saturation with fixed VUs turned out not to be detectable with `constant_vus` (the concurrency never changes): it comes with `ramping_vus`, and meanwhile `fixed_concurrency` says what a closed model can't show.
-
 ## Backlog (unordered)
+
+- **Importers:** OpenAPI, curl, Postman (planned for v0.3, moved here when v0.3.0 closed).
+- **Saturation within one closed-model run:** with `ramping_vus` (ADR-018).
 
 **Last: new load models** (`ramping_vus`, fixed iterations, per-VU arrival). `constant_rate`, `ramping_rate` and `constant_vus` are enough today.
 
@@ -397,5 +397,6 @@ Each slice works end to end before moving on to the next. Closing it updates the
 | 24 Oct 2026 | Closed-model saturation by comparing runs with different VUs (`scaling` in `compare`); there, latency changes aren't regressions | ADR-018 §5 |
 | 24 Oct 2026 | Diagnosis settings: rules off and two named margins, by scenario, environment or flag; not signed; recorded and warned about in `compare` | ADR-018 §3 |
 | 24 Oct 2026 | MCP server: each tool runs the same CLI with `--json`; no approve or run without a person; `request_run` is `run --ask` | ADR-019 |
+| 13 Dec 2026 | v0.3.0: slices 26 to 30 to `main`, with release binaries; importers to the backlog; Crabfall stops at a stable point | Versions |
 | 13 Dec 2026 | Diagnosis at a distance: the round trip is its own part of `time_split`; drops with idle VUs are `vus_exhausted`, not the server | ADR-020 |
 | 24 Oct 2026 | All the documentation in English (ADRs, roadmap, studies); the test repos (`market-api`, `shop-api`) public on GitHub; MIT OR Apache-2.0 license files | ADR-016 |

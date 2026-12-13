@@ -4,7 +4,7 @@
 The agent designs the scenario and reads the results; a person approves the exact traffic before any load is sent.
 
 [![CI](https://github.com/Scravt/crabfall/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Scravt/crabfall/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-0.2.0-orange)
+![version](https://img.shields.io/badge/version-0.3.0-orange)
 ![Rust](https://img.shields.io/badge/Rust-stable-b7410e?logo=rust)
 ![MCP](https://img.shields.io/badge/MCP-server-6e56cf)
 ![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
@@ -46,7 +46,7 @@ flowchart LR
 The guard lives in the `crabfall` binary, not in the agent's permissions: the agent can edit any file in the repo, so it can't be the one holding the key. See [Approval](#approval-no-load-without-a-person).
 
 > [!NOTE]
-> **Status:** v0.2.0 is released; v0.3 (an MCP server and deeper diagnosis) is in progress on `dev`. See [What's next](#whats-next) and the [roadmap](docs/roadmap.md).
+> **Status:** v0.3.0 is released, with [binaries for Linux, Windows and macOS](https://github.com/Scravt/crabfall/releases/latest). It is a finished piece of work: what is still open is listed in [What's next](#whats-next) and the [roadmap](docs/roadmap.md), as decisions rather than loose ends.
 
 <details>
 <summary>Everything that already works</summary>
@@ -57,12 +57,15 @@ Design with Claude, signed approval (HMAC-SHA256 with the key in the system keyr
 
 ## Quick start
 
-**You need** Rust (stable), installed with [rustup](https://rustup.rs): it brings `cargo`. On Windows, rustup also asks for the Visual Studio C++ build tools. For the Claude path, [Claude Code](https://claude.com/claude-code), or another MCP client.
+**You need** `crabfall` on your PATH: download it from the [latest release](https://github.com/Scravt/crabfall/releases/latest) (Linux x86_64 and arm64, Windows x86_64, macOS on Apple silicon; unpack it and put the binary on your PATH), or build it with Rust (stable, from [rustup](https://rustup.rs); on Windows rustup also asks for the Visual Studio C++ build tools). For the Claude path, [Claude Code](https://claude.com/claude-code), or another MCP client.
+
+> [!NOTE]
+> The binaries are not code-signed: Windows SmartScreen may warn the first time, and on macOS you may need `xattr -d com.apple.quarantine crabfall`. On macOS everything works except the `--ask` window: there, run the command yourself.
 
 ### With Claude Code: no YAML by hand
 
 ```bash
-cargo install --git https://github.com/Scravt/crabfall crabfall-cli   # installs `crabfall`
+cargo install --git https://github.com/Scravt/crabfall --tag v0.3.0 crabfall-cli   # or the release binary
 cd path/to/your-api
 crabfall claude install --mcp    # skill, hook, permissions and the MCP server, in this repo
 ```
@@ -365,14 +368,13 @@ Full scenario format: [ADR-002](docs/adr/ADR-002-scenario-format.md).
 
 ## What's next
 
-Still to try for real (the code is done): the skill in a fresh Claude Code session; the TUI with someone who has never seen it. TLS, compression behind Caddy and the bandwidth diagnosis were tried against a remote server in slice 30, which also taught the diagnosis about distance ([ADR-020](docs/adr/ADR-020-remote-diagnosis.md)).
+v0.3.0 is a deliberate stopping point: the core is complete and tested. What follows is what is known to be open, without dates.
 
-**v0.3:**
-- An MCP server ([`crabfall mcp`](#with-mcp-claude-code-cursor-vs-code-and-other-agents), slice 29; to be tried with a real client).
-- Importers: OpenAPI, curl, Postman.
-- Diagnosis: after [comparing what other tools detect](docs/studies/diagnosis-comparison.md), where a slow step's time goes (done, slice 26), turning rules off and tuning a few margins per scenario (done, slice 28), saturation in the closed model by comparing runs with different VUs (done, slice 27), and within a single run with `ramping_vus` ([ADR-018](docs/adr/ADR-018-diagnosis-v03.md)).
+**Done in v0.3:** an MCP server ([`crabfall mcp`](#with-mcp-claude-code-cursor-vs-code-and-other-agents), slice 29); where a slow step's time goes (slice 26); saturation in the closed model by comparing runs with different VUs (slice 27); turning rules off and tuning margins (slice 28); and the diagnosis at a distance, after trying TLS, compression behind Caddy and the bandwidth rule against a remote server ([ADR-020](docs/adr/ADR-020-remote-diagnosis.md), slice 30).
 
-**Later, in no particular order:** the `--ask` window on macOS; defenses against a deliberately malicious agent (running it in a sandbox, a short-lived token required by the target); approving in CI without a person, and a GitHub Action; correlation with server metrics (OTLP, Prometheus); HTTP/2, WebSockets, gRPC, Kafka; choosing when to renew a session from `expires_in`; a desktop GUI. New load models (`ramping_vus`, fixed iterations, per-VU arrival) come last.
+**Still to try for real (the code is done):** the MCP server with a real client and a person confirming a `request_run` (it is tested over stdio, not yet in a live session); the skill in a fresh Claude Code session; the TUI with someone who has never seen it.
+
+**Later, in no particular order:** importers (OpenAPI, curl, Postman); saturation within a single closed-model run (needs `ramping_vus`, [ADR-018](docs/adr/ADR-018-diagnosis-v03.md)); the `--ask` window on macOS; defenses against a deliberately malicious agent (running it in a sandbox, a short-lived token required by the target); approving in CI without a person, and a GitHub Action; correlation with server metrics (OTLP, Prometheus); HTTP/2, WebSockets, gRPC, Kafka; choosing when to renew a session from `expires_in`; a desktop GUI. New load models (`ramping_vus`, fixed iterations, per-VU arrival) come last.
 
 Details in the [roadmap](docs/roadmap.md).
 
