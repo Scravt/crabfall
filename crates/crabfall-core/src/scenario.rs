@@ -69,7 +69,7 @@ pub struct Scenario {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiagnosisSpec {
-    /// Rules to turn off, by the id of their finding: breaking_point, capacity_exceeded, degradation_over_time, error_threshold, long_tail, new_connections, bandwidth_limit, time_split, fixed_concurrency. `invalid_result` can't be turned off.
+    /// Rules to turn off, by the id of their finding: breaking_point, capacity_exceeded, degradation_over_time, error_threshold, long_tail, new_connections, bandwidth_limit, time_split, fixed_concurrency, vus_exhausted. `invalid_result` can't be turned off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
     /// How much slower than its baseline a second has to be, besides 3×, to count as degraded (breaking point, bandwidth), and the minimum distance between p50 and p99 for a long tail. Default 50ms; from 1ms to 10s.
