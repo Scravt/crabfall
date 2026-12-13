@@ -309,26 +309,44 @@ impl Session {
     }
 }
 
-/// Latencias, fallas y motivos por paso de `vu_setup` o `vu_refresh`.
-struct StepStats(Vec<(Histogram<u64>, u64, u64, Vec<String>)>);
+/// Latencias, connects, fallas y motivos de un paso de `vu_setup` o `vu_refresh`.
+struct SessionStepStats {
+    latency: Histogram<u64>,
+    connect: Histogram<u64>,
+    requests: u64,
+    failed: u64,
+    errors: Vec<String>,
+}
+
+/// Una entrada por paso de `vu_setup` o `vu_refresh`.
+struct StepStats(Vec<SessionStepStats>);
 
 impl StepStats {
     fn new(steps: usize) -> Self {
         Self(
             (0..steps)
-                .map(|_| (histogram(), 0, 0, Vec::new()))
+                .map(|_| SessionStepStats {
+                    latency: histogram(),
+                    connect: histogram(),
+                    requests: 0,
+                    failed: 0,
+                    errors: Vec::new(),
+                })
                 .collect(),
         )
     }
 
-    fn record(&mut self, step: usize, latency: Duration, problem: Option<String>) {
-        let (h, requests, failed, errors) = &mut self.0[step];
-        record(h, latency);
-        *requests += 1;
+    fn record(&mut self, (step, latency, connect, problem): SessionSample) {
+        let s = &mut self.0[step];
+        record(&mut s.latency, latency);
+        if let Some(c) = connect {
+            record(&mut s.connect, c);
+        }
+        s.requests += 1;
         if let Some(p) = problem {
-            *failed += 1;
-            if errors.len() < 3 && !errors.contains(&p) {
-                errors.push(p);
+            s.failed += 1;
+            if s.errors.len() < 3 && !s.errors.contains(&p) {
+                s.errors.push(p);
             }
         }
     }
@@ -337,16 +355,20 @@ impl StepStats {
         steps
             .iter()
             .zip(&self.0)
-            .map(|(step, (h, requests, failed, errors))| VuSetupStep {
+            .map(|(step, s)| VuSetupStep {
                 name: step.name.clone(),
-                requests: *requests,
-                failed: *failed,
-                latency_ms: Percentiles::from(h),
-                errors: errors.clone(),
+                requests: s.requests,
+                failed: s.failed,
+                latency_ms: Percentiles::from(&s.latency),
+                connect_ms: Percentiles::from(&s.connect),
+                errors: s.errors.clone(),
             })
             .collect()
     }
 }
+
+/// Un request de `vu_setup` o `vu_refresh`: paso, latencia, connect si abrió conexión y problema.
+type SessionSample = (usize, Duration, Option<Duration>, Option<String>);
 
 /// Corre `steps` en orden con las variables del VU; lo extraído las pisa. Devuelve las
 /// variables nuevas (o `None` si un paso falló) y la latencia y el problema de cada paso.
@@ -357,16 +379,14 @@ async fn session_steps(
     setup: &HashMap<String, Value>,
     mut vars: HashMap<String, Value>,
     jar: &Jar,
-) -> (
-    Option<HashMap<String, Value>>,
-    Vec<(usize, Duration, Option<String>)>,
-) {
+) -> (Option<HashMap<String, Value>>, Vec<SessionSample>) {
     let mut samples = Vec::new();
     for (i, step) in steps.iter().enumerate() {
         let t = Instant::now();
         let run = run_step(client, plan, step, setup, &vars, jar).await;
         let problem = step_problem(step, &run);
-        samples.push((i, t.elapsed(), problem.clone()));
+        let connect = run.result.as_ref().ok().and_then(|r| r.timings.connect);
+        samples.push((i, t.elapsed(), connect, problem.clone()));
         if problem.is_some() {
             return (None, samples);
         }
@@ -438,8 +458,8 @@ async fn prepare_vus(
     let mut stats = StepStats::new(plan.vu_setup.len());
     while let Some(joined) = tasks.join_next().await {
         let (vu, samples) = joined.expect("la preparación de un VU no entra en pánico");
-        for (i, latency, problem) in samples {
-            stats.record(i, latency, problem);
+        for sample in samples {
+            stats.record(sample);
         }
         ready.extend(vu);
     }
@@ -486,8 +506,8 @@ async fn renew(shared: &Shared, refresh: &Refresh, vu: &Session) {
     .await;
     {
         let mut stats = refresh.stats.lock().unwrap();
-        for (i, latency, problem) in samples {
-            stats.record(i, latency, problem);
+        for sample in samples {
+            stats.record(sample);
         }
     }
     refresh.refreshes.fetch_add(1, Relaxed);

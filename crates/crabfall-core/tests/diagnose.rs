@@ -585,3 +585,29 @@ async fn a_fast_server_has_no_time_split_or_fixed_concurrency() {
         "{found:?}"
     );
 }
+
+/// `vus_exhausted` (ADR-020): un servidor rápido y pausas largas. Cada iteración retiene su VU
+/// ~200 ms durmiendo: 5 VUs sostienen ~25 it/s y se piden 60. Faltan VUs, no servidor.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_pauses_with_few_vus_point_at_max_vus() {
+    if skip_timing() {
+        return;
+    }
+    crabfall_core::timer::high_resolution();
+    let base = serve(Router::new().route("/ok", get(|| async { "ok" }))).await;
+    let yaml = "version: 1\nname: lab\nflows:\n  main:\n    steps:\n      - name: target\n        \
+                request: { method: GET, url: /ok }\n        think: 200ms\n\
+                load:\n  executor: constant_rate\n  rate: 60/s\n  duration: 3s\n  max_vus: 5\n";
+    let env: Environment =
+        serde_saphyr::from_str(&format!("base_url: {base}\nallowed_hosts: [127.0.0.1]\n")).unwrap();
+    let plan = Plan::build(&parse_scenario(yaml).unwrap(), &env, &Default::default()).unwrap();
+    let r = run_alone(plan).await;
+    let f = find(&r, "vus_exhausted");
+    assert!(
+        f.evidence["busy_share"].as_f64().unwrap() < 0.1,
+        "{}",
+        f.title
+    );
+    let found = ids(&r);
+    assert!(!found.contains(&"capacity_exceeded"), "{found:?}");
+}

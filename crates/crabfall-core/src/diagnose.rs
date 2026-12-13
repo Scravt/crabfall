@@ -80,6 +80,11 @@ const SPLIT_DOMINANT: f64 = 0.6;
 const SPLIT_UPLOAD_BYTES: f64 = 64.0 * 1024.0;
 /// `fixed_concurrency`: con VUs fijos, un paso así de lento merece repetir con una rampa.
 const FIXED_SLOW_P50_MS: f64 = 100.0;
+/// `vus_exhausted` (ADR-020): por debajo de esta parte de su tiempo esperando al servidor, los
+/// VUs están ocupados en pausas, no en el servidor.
+const POOL_BUSY_MAX: f64 = 0.5;
+/// Margen sobre los VUs que pide la ley de Little, para las variaciones de cada iteración.
+const POOL_HEADROOM: f64 = 1.2;
 
 /// Las reglas que se pueden apagar, por el id de su hallazgo. `invalid_result` no: dice si los
 /// números valen.
@@ -93,6 +98,7 @@ pub const RULES: &[&str] = &[
     "bandwidth_limit",
     "time_split",
     "fixed_concurrency",
+    "vus_exhausted",
 ];
 
 /// Lo que la persona ajusta del diagnóstico (ADR-018 §3): reglas apagadas y dos márgenes con
@@ -154,18 +160,30 @@ pub fn diagnose(load: &LoadPlan, r: &RunResult, settings: &Settings) -> Vec<Find
     let mut out = Vec::new();
     out.extend(invalid_result(r));
     let mut saturated = false;
+    // Si faltaron VUs y no por el servidor, el quiebre y la capacidad hablarían de él sin razón.
+    let pool = match load {
+        // Los VUs que no completaron `vu_setup` no cargan: cuentan los que quedaron.
+        LoadPlan::Open { max_vus, .. } => {
+            let lost = r.vu_setup.as_ref().map_or(0, |v| v.failed);
+            vus_exhausted(r, points, max_vus.saturating_sub(lost), lost)
+        }
+        LoadPlan::Closed { .. } => None,
+    };
+    let pool_limited = pool.is_some();
+    out.extend(pool);
     if ramping {
-        if let Some(f) = breaking_point(r, points, settings.margin()) {
+        if !pool_limited && let Some(f) = breaking_point(r, points, settings.margin()) {
             saturated = true;
             out.push(f);
         }
     } else {
-        if let Some(f) = capacity_exceeded(r, points) {
+        if !pool_limited && let Some(f) = capacity_exceeded(r, points) {
             saturated = true;
             out.push(f);
         }
         out.extend(degradation_over_time(r, points));
     }
+    let rtt = round_trip(r);
     out.extend(bandwidth_limit(points, settings.margin()));
     for (step, series) in r.steps.iter().zip(&r.series.steps) {
         out.extend(error_threshold(
@@ -178,7 +196,7 @@ pub fn diagnose(load: &LoadPlan, r: &RunResult, settings: &Settings) -> Vec<Find
             out.extend(long_tail(step, settings));
         }
         out.extend(new_connections(step, load.concurrency(), settings));
-        out.extend(time_split(step, saturated, settings));
+        out.extend(time_split(step, rtt, saturated, settings));
     }
     if let LoadPlan::Closed { vus, .. } = load
         && !saturated
@@ -454,6 +472,88 @@ fn breaking_point(r: &RunResult, points: &[Point], margin: f64) -> Option<Findin
             "culprit": culprit.map(|(s, b, a, ratio)| json!({ "step": s.name, "baseline_p95_ms": b, "p95_ms": a, "ratio": (ratio * 10.0).round() / 10.0 })),
         }),
         causes: saturation_causes(&affected),
+    })
+}
+
+/// Iteraciones descartadas con VUs que casi no esperan al servidor (ADR-020). Con pausas largas,
+/// cada iteración retiene su VU mientras duerme: faltan VUs sin que el servidor se queje, y ni
+/// la latencia ni los errores lo muestran. Cuando el servidor es el límite, los VUs pasan casi
+/// todo su tiempo esperándolo.
+fn vus_exhausted(r: &RunResult, points: &[Point], max_vus: u32, lost: u32) -> Option<Finding> {
+    let planned = r.totals.planned.max(1);
+    let ratio = r.totals.dropped as f64 / planned as f64;
+    if ratio <= DROPPED_MAX_RATIO || r.totals.started == 0 || max_vus == 0 {
+        return None;
+    }
+    let first = points.iter().position(|p| p.dropped > 0)?;
+    let window = &points[first..];
+    let sustained = median(window.iter().map(|p| p.started as f64).collect())?;
+    if sustained <= 0.0 {
+        return None;
+    }
+    // Con todos los VUs ocupados, sostienen VUs ÷ duración de la iteración (ley de Little).
+    let iteration_s = f64::from(max_vus) / sustained;
+    let waiting_s = r
+        .steps
+        .iter()
+        .filter_map(|s| s.latency_ms.map(|l| l.mean * s.requests as f64))
+        .sum::<f64>()
+        / 1000.0
+        / r.totals.started as f64;
+    let busy = waiting_s / iteration_s;
+    if busy >= POOL_BUSY_MAX {
+        return None;
+    }
+    let peak = window.iter().map(offered).max().unwrap_or(0);
+    let needed = (peak as f64 * iteration_s * POOL_HEADROOM).ceil() as u64;
+    let mut causes = vec![
+        crate::tr!(
+            "Raise `max_vus` to ~{needed} for {peak} it/s (`--max-vus {needed}`), or shorten `think`.",
+            "Subí `max_vus` a ~{needed} para {peak} it/s (`--max-vus {needed}`), o acortá el `think`."
+        ),
+        crate::tr!(
+            "In an open model each iteration holds a VU for its whole duration, pauses included: VUs needed ≈ rate × iteration duration (Little's law).",
+            "En el modelo abierto cada iteración retiene un VU toda su duración, pausas incluidas: VUs necesarios ≈ tasa × duración de la iteración (ley de Little)."
+        ),
+    ];
+    if lost > 0 {
+        causes.insert(
+            0,
+            crate::tr!(
+                "{lost} VUs didn't complete `vu_setup` and never loaded: more `max_vus` doesn't help until they can log in (see `vu_setup` in the results; a login rate limit per IP, for instance).",
+                "{lost} VUs no completaron `vu_setup` y nunca cargaron: más `max_vus` no sirve hasta que puedan entrar (ver `vu_setup` en los resultados; un rate limit del login por IP, por ejemplo)."
+            ),
+        );
+    }
+    Some(Finding {
+        id: "vus_exhausted".into(),
+        severity: Severity::Medium,
+        title: crate::tr!(
+            "{} iterations ({:.1}%) were dropped because the {max_vus} VUs were busy, but only {:.0}% of their time went to waiting for the server: each iteration takes ~{iteration_s:.1} s with its pauses, so the limit is `max_vus`, not the server",
+            "Se descartaron {} iteraciones ({:.1}%) porque los {max_vus} VUs estaban ocupados, pero solo el {:.0}% de su tiempo fue esperar al servidor: cada iteración dura ~{iteration_s:.1} s con sus pausas, así que el límite es `max_vus`, no el servidor",
+            r.totals.dropped,
+            ratio * 100.0,
+            busy * 100.0
+        ),
+        step: None,
+        source: None,
+        window: Some(Window {
+            from_s: window[0].t,
+            to_s: points.last().map_or(window[0].t, |p| p.t),
+        }),
+        evidence: json!({
+            "max_vus": max_vus,
+            "dropped": r.totals.dropped,
+            "dropped_ratio": (ratio * 1000.0).round() / 1000.0,
+            "sustained_iterations_per_s": sustained,
+            "iteration_s": (iteration_s * 100.0).round() / 100.0,
+            "waiting_s_per_iteration": (waiting_s * 1000.0).round() / 1000.0,
+            "busy_share": (busy * 1000.0).round() / 1000.0,
+            "peak_iterations_per_s": peak,
+            "vus_needed": needed,
+            "vus_lost_in_setup": lost,
+        }),
+        causes,
     })
 }
 
@@ -911,18 +1011,40 @@ fn new_connections(step: &StepResult, vus: u32, settings: &Settings) -> Option<F
 /// leer el body (la respuesta o el enlace) o lo de antes de mandar (conseguir una conexión,
 /// esperar desde el instante planificado). Las medianas no se suman exacto: alcanzan para
 /// ver qué parte domina.
-fn time_split(step: &StepResult, saturated: bool, settings: &Settings) -> Option<Finding> {
+/// La ida y vuelta hasta el servidor: el connect TCP más rápido de la corrida (ADR-020). En
+/// loopback es casi cero; contra un servidor lejano es parte de cada espera del primer byte.
+/// Si la carga reusó las conexiones del login, sirve el connect de `vu_setup`.
+fn round_trip(r: &RunResult) -> Option<f64> {
+    let setup = r.vu_setup.iter().flat_map(|v| &v.steps);
+    r.steps
+        .iter()
+        .filter_map(|s| s.connect_ms)
+        .chain(setup.filter_map(|s| s.connect_ms))
+        .map(|c| c.p50)
+        .min_by(f64::total_cmp)
+}
+
+fn time_split(
+    step: &StepResult,
+    rtt: Option<f64>,
+    saturated: bool,
+    settings: &Settings,
+) -> Option<Finding> {
     let (latency, ttfb, receive) = (step.latency_ms?, step.ttfb_ms?, step.receive_ms?);
     if latency.count < settings.min_requests(SPLIT_MIN_RESPONSES) || latency.p50 < SPLIT_MIN_P50_MS
     {
         return None;
     }
     let total = latency.p50;
-    let server = ttfb.p50.min(total);
-    let download = receive.p50.min(total - server);
-    let before = total - server - download;
+    let waited = ttfb.p50.min(total);
+    // Esperar el primer byte incluye una ida y vuelta por la red: eso no es del servidor.
+    let network = rtt.unwrap_or(0.0).clamp(0.0, waited);
+    let server = waited - network;
+    let download = receive.p50.min(total - waited);
+    let before = total - waited - download;
     let (part, ms) = [
         ("server", server),
+        ("network", network),
         ("download", download),
         ("before_sending", before),
     ]
@@ -967,6 +1089,23 @@ fn time_split(step: &StepResult, saturated: bool, settings: &Settings) -> Option
                 ),
             ],
         ),
+        "network" => (
+            Severity::Info,
+            crate::tr!(
+                "`{name}` spends {pct:.0}% of its time on the round trip to the server (~{ms:.0} of {total:.0} ms, measured by the TCP connect): the distance, not the server, which answers in ~{server:.0} ms",
+                "`{name}` pasa el {pct:.0}% de su tiempo en la ida y vuelta hasta el servidor (~{ms:.0} de {total:.0} ms, medida con el connect TCP): la distancia, no el servidor, que responde en ~{server:.0} ms"
+            ),
+            vec![
+                crate::tr!(
+                    "To measure the server, generate the load from the same region or network.",
+                    "Para medir el servidor, generá la carga desde la misma región o red."
+                ),
+                crate::tr!(
+                    "This is what users that far away see: a closer region or a CDN lowers it; the code doesn't.",
+                    "Es lo que ven los usuarios a esa distancia: una región más cerca o una CDN lo bajan; el código no."
+                ),
+            ],
+        ),
         "before_sending" => (
             Severity::Medium,
             crate::tr!(
@@ -989,20 +1128,45 @@ fn time_split(step: &StepResult, saturated: bool, settings: &Settings) -> Option
             ],
         ),
         _ => {
-            let upload = if sent >= SPLIT_UPLOAD_BYTES {
+            let net = if network >= 1.0 {
                 crate::tr!(
-                    ", including sending {} per request",
-                    ", incluido mandar {} por request",
-                    size(sent)
+                    ", without the ~{network:.0} ms round trip",
+                    ", sin los ~{network:.0} ms de ida y vuelta"
                 )
             } else {
                 String::new()
             };
+            if sent >= SPLIT_UPLOAD_BYTES {
+                // El reloj del primer byte corre mientras sale el body: no se separa del handler.
+                return Some(split_finding(
+                    step,
+                    Severity::Info,
+                    crate::tr!(
+                        "`{name}` spends {pct:.0}% of its time between sending {} and the first byte (p50 {ms:.0} of {total:.0} ms{net}): uploading the body over the link, or the handler",
+                        "`{name}` pasa el {pct:.0}% de su tiempo entre mandar {} y el primer byte (p50 {ms:.0} de {total:.0} ms{net}): subir el body por el enlace, o el handler",
+                        size(sent)
+                    ),
+                    vec![
+                        crate::tr!(
+                            "The generator's upstream link: {} per request takes time to leave; compare with a small file.",
+                            "La subida del enlace del generador: {} por request tarda en salir; compará con un archivo chico.",
+                            size(sent)
+                        ),
+                        crate::tr!(
+                            "What the handler does with the body: hashing, writing to disk or to a bucket.",
+                            "Lo que hace el handler con el body: hash, escribirlo en disco o en un bucket."
+                        ),
+                    ],
+                    (
+                        part, total, server, network, download, before, share, sent, received,
+                    ),
+                ));
+            }
             (
                 Severity::Info,
                 crate::tr!(
-                    "`{name}` spends {pct:.0}% of its time waiting for the server's first byte (p50 {ms:.0} of {total:.0} ms{upload}): the time is in the handler and what it calls",
-                    "`{name}` pasa el {pct:.0}% de su tiempo esperando el primer byte del servidor (p50 {ms:.0} de {total:.0} ms{upload}): el tiempo está en el handler y en lo que llama"
+                    "`{name}` spends {pct:.0}% of its time waiting for the server's first byte (p50 {ms:.0} of {total:.0} ms{net}): the time is in the handler and what it calls",
+                    "`{name}` pasa el {pct:.0}% de su tiempo esperando el primer byte del servidor (p50 {ms:.0} de {total:.0} ms{net}): el tiempo está en el handler y en lo que llama"
                 ),
                 vec![
                     crate::tr!(
@@ -1017,7 +1181,28 @@ fn time_split(step: &StepResult, saturated: bool, settings: &Settings) -> Option
             )
         }
     };
-    Some(Finding {
+    Some(split_finding(
+        step,
+        severity,
+        title,
+        causes,
+        (
+            part, total, server, network, download, before, share, sent, received,
+        ),
+    ))
+}
+
+/// (parte dominante, total, servidor, red, descarga, antes de mandar, parte, enviado, recibido)
+type Split = (&'static str, f64, f64, f64, f64, f64, f64, f64, f64);
+
+fn split_finding(
+    step: &StepResult,
+    severity: Severity,
+    title: String,
+    causes: Vec<String>,
+    (part, total, server, network, download, before, share, sent, received): Split,
+) -> Finding {
+    Finding {
         id: "time_split".into(),
         severity,
         title,
@@ -1028,6 +1213,7 @@ fn time_split(step: &StepResult, saturated: bool, settings: &Settings) -> Option
             "dominant": part,
             "latency_p50_ms": total,
             "server_p50_ms": server,
+            "network_p50_ms": network,
             "download_p50_ms": download,
             "before_sending_p50_ms": before,
             "dominant_share": share,
@@ -1035,7 +1221,7 @@ fn time_split(step: &StepResult, saturated: bool, settings: &Settings) -> Option
             "bytes_received_per_request": received.round(),
         }),
         causes,
-    })
+    }
 }
 
 /// Con VUs fijos la concurrencia no cambia: el throughput sale plano esté sano o saturado el
@@ -1087,7 +1273,7 @@ mod tests {
     use super::*;
     use crate::{
         load::Segment,
-        metrics::{Percentiles, Series, Totals},
+        metrics::{Percentiles, Point, Series, StepResult, Totals},
     };
 
     fn result(lag_p99: f64) -> RunResult {
@@ -1140,6 +1326,152 @@ mod tests {
         let findings = diagnose(&load(), &result(12.0), &Settings::default());
         assert_eq!(findings[0].id, "invalid_result");
         assert!(diagnose(&load(), &result(2.0), &Settings::default()).is_empty());
+    }
+
+    fn pct(p50: f64, mean: f64) -> Percentiles {
+        Percentiles {
+            count: 600,
+            mean,
+            p50,
+            p90: p50,
+            p95: p50,
+            p99: p50,
+            p999: p50,
+            max: p50,
+        }
+    }
+
+    /// Un paso con las medianas dadas; `connect` solo si abrió conexiones.
+    fn step(
+        name: &str,
+        latency: f64,
+        ttfb: f64,
+        receive: f64,
+        connect: Option<f64>,
+        sent: u64,
+    ) -> StepResult {
+        StepResult {
+            name: name.into(),
+            flow: "main".into(),
+            method: "GET".into(),
+            url: "/".into(),
+            tags: vec![],
+            source: None,
+            requests: 600,
+            bytes_sent: sent * 600,
+            bytes_received: 900 * 600,
+            failed: 0,
+            non_2xx: 0,
+            status_codes: Default::default(),
+            failures: Default::default(),
+            error_samples: vec![],
+            checks: vec![],
+            latency_ms: Some(pct(latency, latency)),
+            ttfb_ms: Some(pct(ttfb, ttfb)),
+            receive_ms: Some(pct(receive, receive)),
+            connect_ms: connect.map(|c| pct(c, c)),
+            tls_ms: None,
+            dns_ms: None,
+            rate_limit: None,
+        }
+    }
+
+    fn split(steps: Vec<StepResult>) -> Vec<Finding> {
+        let mut r = result(1.0);
+        r.steps = steps;
+        let rtt = round_trip(&r);
+        r.steps
+            .iter()
+            .filter_map(|s| time_split(s, rtt, false, &Settings::default()))
+            .collect()
+    }
+
+    /// `browse` contra Oracle (13 dic 2026): de 62 ms, 42 son la ida y vuelta.
+    #[test]
+    fn far_server_puts_the_round_trip_in_the_network() {
+        let f = split(vec![
+            step("health", 43.0, 42.0, 0.0, Some(42.3), 200),
+            step("search", 62.4, 60.8, 0.0, None, 200),
+        ]);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].evidence["dominant"], "network");
+        assert!((f[0].evidence["server_p50_ms"].as_f64().unwrap() - 18.5).abs() < 0.1);
+    }
+
+    #[test]
+    fn on_loopback_the_server_still_dominates() {
+        let f = split(vec![step("think", 121.0, 120.5, 0.1, Some(0.1), 200)]);
+        assert_eq!(f[0].evidence["dominant"], "server");
+        assert!(f[0].title.contains("handler"), "{}", f[0].title);
+    }
+
+    /// `upload_file` contra Oracle: el reloj del primer byte corre mientras sale 1 MB.
+    #[test]
+    fn a_big_upload_does_not_blame_only_the_handler() {
+        let f = split(vec![step(
+            "upload_file",
+            178.6,
+            178.3,
+            0.0,
+            Some(42.3),
+            1 << 20,
+        )]);
+        assert_eq!(f[0].evidence["dominant"], "server");
+        // El título nombra lo que se sube y las causas empiezan por el enlace, no por las queries.
+        assert!(f[0].title.contains("1.0 MB"), "{}", f[0].title);
+        assert_eq!(f[0].causes.len(), 2, "{:?}", f[0].causes);
+    }
+
+    /// `upload` en rampa contra Oracle: 50 VUs, ~6 it/s sostenidas, pausas de 1-2 s por paso.
+    fn pool_run(waiting_ms: f64) -> RunResult {
+        let mut r = result(1.0);
+        r.totals.planned = 270;
+        r.totals.started = 251;
+        r.totals.dropped = 19;
+        let mut s = step("upload_file", waiting_ms, waiting_ms, 0.0, None, 0);
+        s.requests = 251;
+        r.steps = vec![s];
+        r.series.points = (0..60)
+            .map(|t| Point {
+                t,
+                started: if t < 40 { 1 + u64::from(t) / 8 } else { 6 },
+                dropped: u64::from(t >= 40 && t % 3 == 0),
+                requests: 12,
+                errors: 0,
+                bytes_sent: 0,
+                bytes_received: 0,
+                p50: Some(150.0),
+                p95: Some(250.0),
+                p99: Some(300.0),
+            })
+            .collect();
+        r
+    }
+
+    #[test]
+    fn dropped_iterations_with_idle_vus_point_at_max_vus() {
+        let f = vus_exhausted(&pool_run(300.0), &pool_run(300.0).series.points, 50, 0).unwrap();
+        assert_eq!(f.evidence["iteration_s"], 8.33);
+        // 7 it/s pico × 8,33 s × 1,2
+        assert_eq!(f.evidence["vus_needed"], 70);
+        assert!(f.causes[0].contains("--max-vus 70"), "{:?}", f.causes);
+    }
+
+    /// El mismo `upload`, con 20 de 50 VUs frenados por el rate limit del login: cargan 30.
+    #[test]
+    fn vus_lost_in_setup_come_first_in_the_causes() {
+        let r = pool_run(300.0);
+        let f = vus_exhausted(&r, &r.series.points, 30, 20).unwrap();
+        assert_eq!(f.evidence["iteration_s"], 5.0);
+        assert_eq!(f.evidence["vus_lost_in_setup"], 20);
+        assert_eq!(f.causes.len(), 3);
+        assert!(f.causes[0].contains("vu_setup"), "{:?}", f.causes);
+    }
+
+    #[test]
+    fn dropped_iterations_with_busy_vus_are_the_server() {
+        // Cada iteración pasa 7 s esperando: los VUs están en el servidor, no en pausas.
+        assert!(vus_exhausted(&pool_run(7000.0), &pool_run(7000.0).series.points, 50, 0).is_none());
     }
 
     #[test]
