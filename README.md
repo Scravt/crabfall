@@ -15,7 +15,7 @@ The agent designs the scenario and reads the results; a person approves the exac
 
 ## What you get
 
-- 🔍 **A diagnosis, not just numbers.** The breaking point, capacity exceeded, degradation over time, a long tail, saturation with fixed VUs (by comparing runs), and for a slow step, whether its time goes to the server, the download or getting a connection. Every finding comes with its numbers.
+- 🔍 **A diagnosis, not just numbers.** The breaking point, capacity exceeded, degradation over time, a long tail, saturation with fixed VUs (by comparing runs), too few VUs for the pauses (not the server), and for a slow step, whether its time goes to the server, the round trip, the download or getting a connection. Every finding comes with its numbers, and it was tried against a real remote server, not only localhost.
 - ⚖️ **Comparisons that tell a change from noise.** `crabfall compare` says what improved, what got worse and whether the difference is consistent, against the previous run or an accepted baseline.
 - 📺 **A live view while it runs.** The terminal UI shows the last second against the target rate, p95 and errors per second, per step, and warnings as they happen.
 - 📊 **An HTML report per run** that opens offline: per-second charts, findings with their window shaded, the comparison with the previous run.
@@ -387,9 +387,9 @@ cargo run --release -p lab-server -- --port 3999   # lab server
 
 The tests check the Spanish messages, so `.cargo/config.toml` sets `CRABFALL_LANG=es` for processes started by cargo in this workspace; English has its own tests (`tests/english.rs` in both crates). An installed `crabfall` still defaults to English.
 
-CI (`.github/workflows/ci.yml`) runs `cargo fmt --check` and `clippy` on Linux, and the tests on Linux and Windows, on every push to `main` or `dev` and on every pull request. Warnings count as errors. On Windows the diagnosis pathologies are skipped (`CRABFALL_SKIP_TIMING_TESTS=1`): they measure real time and that 2-core runner cannot keep the load schedule. The engine tests still run there, without requiring the absence of the "scheduler fell behind" warning.
+CI (`.github/workflows/ci.yml`) runs `cargo fmt --check` and `clippy` on Linux, and the tests on Linux and Windows, on every push to `main` or `dev` and on every pull request. Warnings count as errors. A `v*` tag runs `.github/workflows/release.yml`: it builds `crabfall` for Linux (x86_64, arm64), Windows and macOS and publishes the release with the notes in `docs/releases/<tag>.md`; a push to `ci/release` only builds. On Windows the diagnosis pathologies are skipped (`CRABFALL_SKIP_TIMING_TESTS=1`): they measure real time and that 2-core runner cannot keep the load schedule. The engine tests still run there, without requiring the absence of the "scheduler fell behind" warning.
 
-To test against more realistic APIs: [shop-api](../shop-api) (local, with planted performance problems) and [market-api](../market-api) (Postgres, JWT, rate limit and uploads), separate repos with scenarios in their `.crabfall/`.
+To test against more realistic APIs: [shop-api](https://github.com/Scravt/shop-api) (local, with planted performance problems) and [market-api](https://github.com/Scravt/market-api) (Postgres, JWT, rate limit and uploads), separate repos with scenarios in their `.crabfall/`.
 
 ## Documentation
 
