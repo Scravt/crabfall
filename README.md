@@ -314,7 +314,7 @@ crabfall claude install --mcp        # the same, and registers the MCP server in
 
 Then, in a Claude Code session: *"build me a load test of the checkout flow"*. Claude reads the code, writes the scenario, checks it with `crabfall validate` and `crabfall check` (only against loopback) and hands you the `crabfall approve` and `crabfall run` commands to run yourself. It cannot approve or run on its own ([ADR-001](docs/adr/ADR-001-claude-first.md), ADR-004): when it wants to run, it uses `crabfall run --ask`, and you confirm each run in a window (or allow the same plan for some minutes) while it compares the results and keeps working on the code ([`--ask`](#letting-the-agent-ask-for-a-run---ask)).
 
-`crabfall findings [--json]` shows the findings of the last run (or of one by id): the breaking point, capacity exceeded, errors from a certain rate, degradation over time, a long tail, connections not reused, a bandwidth ceiling, and, for a slow step, whether its time goes to the server, to downloading the body or to getting a connection ([ADR-005](docs/adr/ADR-005-diagnosis.md), [ADR-018](docs/adr/ADR-018-diagnosis-v03.md)). `crabfall compare [base] [new] [--json]` compares two runs (by default, the last one with the previous one of the same scenario): what improved, what got worse and whether the change is consistent or may be noise ([ADR-006](docs/adr/ADR-006-comparison.md)). Two runs with fixed VUs that differ only in how many say whether the throughput followed the VUs or the server is saturated ([ADR-018](docs/adr/ADR-018-diagnosis-v03.md)). To compare against an accepted reference instead of the previous run, set a baseline with `crabfall baseline [run]` (it goes in `.crabfall/baselines/`; commit it to share it) and use `crabfall compare --baseline`. In the TUI history, `b` sets it. `crabfall schema` prints the JSON Schema of the scenario.
+`crabfall findings [--json]` shows the findings of the last run (or of one by id): the breaking point, capacity exceeded, errors from a certain rate, degradation over time, a long tail, connections not reused, a bandwidth ceiling, iterations dropped because the pauses kept every VU busy (not the server), and, for a slow step, whether its time goes to the server, to the round trip, to downloading the body or to getting a connection ([ADR-005](docs/adr/ADR-005-diagnosis.md), [ADR-018](docs/adr/ADR-018-diagnosis-v03.md), [ADR-020](docs/adr/ADR-020-remote-diagnosis.md)). `crabfall compare [base] [new] [--json]` compares two runs (by default, the last one with the previous one of the same scenario): what improved, what got worse and whether the change is consistent or may be noise ([ADR-006](docs/adr/ADR-006-comparison.md)). Two runs with fixed VUs that differ only in how many say whether the throughput followed the VUs or the server is saturated ([ADR-018](docs/adr/ADR-018-diagnosis-v03.md)). To compare against an accepted reference instead of the previous run, set a baseline with `crabfall baseline [run]` (it goes in `.crabfall/baselines/`; commit it to share it) and use `crabfall compare --baseline`. In the TUI history, `b` sets it. `crabfall schema` prints the JSON Schema of the scenario.
 
 Each `crabfall run` also leaves `report.html` next to `results.json`: a file that opens offline, with per-second charts (iterations, latency, p95 per step, traffic), the findings with their window shaded, the comparison with the previous run and the tables. `crabfall report [run] --open` regenerates it and opens it in the browser ([ADR-009](docs/adr/ADR-009-html-report.md)).
 
@@ -365,7 +365,7 @@ Full scenario format: [ADR-002](docs/adr/ADR-002-scenario-format.md).
 
 ## What's next
 
-Still to try for real (the code is done): TLS, compression behind Caddy and the bandwidth diagnosis against a remote server; the skill in a fresh Claude Code session; the TUI with someone who has never seen it.
+Still to try for real (the code is done): the skill in a fresh Claude Code session; the TUI with someone who has never seen it. TLS, compression behind Caddy and the bandwidth diagnosis were tried against a remote server in slice 30, which also taught the diagnosis about distance ([ADR-020](docs/adr/ADR-020-remote-diagnosis.md)).
 
 **v0.3:**
 - An MCP server ([`crabfall mcp`](#with-mcp-claude-code-cursor-vs-code-and-other-agents), slice 29; to be tried with a real client).
@@ -412,6 +412,7 @@ To test against more realistic APIs: [shop-api](../shop-api) (local, with plante
 - [ADR-017 — The agent asks, a person confirms in a window](docs/adr/ADR-017-window-confirmation.md)
 - [ADR-018 — Diagnosis for v0.3](docs/adr/ADR-018-diagnosis-v03.md)
 - [ADR-019 — An MCP server](docs/adr/ADR-019-mcp.md)
+- [ADR-020 — Diagnosis at a distance](docs/adr/ADR-020-remote-diagnosis.md)
 
 ## License
 

@@ -634,6 +634,10 @@ pub struct VuSetupStep {
     pub requests: u64,
     pub failed: u64,
     pub latency_ms: Option<Percentiles>,
+    /// Abrir la conexión, si el paso abrió alguna: la ida y vuelta cuando la carga reusa las
+    /// conexiones del login (ADR-020).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_ms: Option<Percentiles>,
     /// Hasta tres motivos distintos de falla.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,

@@ -307,6 +307,17 @@ Each slice works end to end before moving on to the next. Closing it updates the
 - [x] `crabfall claude install --mcp`: also writes the `crabfall` server to `.mcp.json` (keeping other servers) and allows the MCP tools that send no load; `request_run` keeps asking. README with the connection steps, client by client
 - Done when: a real MCP client (Claude Code through `.mcp.json`, Cursor or another) designs, checks and analyzes with it, and a person confirms a `request_run`. **Pending:** that session, with the person.
 
+**30. Diagnosis at a distance** (ADR-020)
+- [x] `market-api` on a free Oracle Cloud machine (1 ARM OCPU, 6 GB, Ubuntu 24.04), next to another app: its own Compose project without publishing Postgres, and a `market.<ip>.sslip.io` block in the host's Caddy with TLS, `encode gzip` and `X-Lab-Key`; `remote` environment in `market-api` with low limits (100 req/s, 50 VUs, 3 min)
+- [x] Real TLS (slice 1): `smoke` 150/150, connect ~42 ms, TLS handshake ~51 ms on 2 connections, reused afterwards
+- [x] Compression behind Caddy (slice 14): `/products` answers `content-encoding: gzip`; `list_products` received 929 B per request against ~2 KB on loopback without Caddy
+- [x] Bandwidth over a real link (slice 20): `upload` ramped to 8 it/s moved up to ~15 MB/s (both directions) following the load; `bandwidth_limit` rightly said nothing. A link that fills is still only in the lab
+- [x] `time_split`: the round trip (fastest TCP connect) is its own part, `network`; `server` no longer includes it; with an upload it no longer blames only the handler
+- [x] `vus_exhausted` (`medium`): drops while the VUs spend < 50% of their time waiting for the server; it replaces `breaking_point` and `capacity_exceeded`, discounts the VUs that failed `vu_setup` and says how many VUs the rate needs
+- [x] `vu_setup` and `vu_refresh` record `connect_ms` per step, so the round trip is known when the load reuses the login's connections
+- [x] Tests: units with the Oracle numbers (round trip, upload, pool with and without VUs lost in setup, a busy pool that is the server) and a lab with a fast server, `think: 200ms` and 5 VUs
+- Done: the same three runs again (13 Dec 2026). `browse`: "`search` spends 69% of its time on the round trip (~42 of 61 ms): the distance, not the server, which answers in ~18 ms", where it said "the handler". `upload` ramp: "21 iterations (7.8%) were dropped because the 30 VUs were busy, but only 7% of their time went to waiting for the server: each iteration takes ~5.0 s with its pauses", where it said "Breaking point… p95 goes from 352 ms to 223 ms". It also showed 20 of 50 VUs stopped by the login's rate limit (30 per minute per IP).
+
 ## Versions
 
 **v0.1.0** (19 Oct 2026): slices 0 to 13 under the name Crabfall (`crabfall` binary, `.crabfall/` folder), on `main` and on GitHub (private at the time). Slice 13 was closed afterwards, with the `upload` run.
@@ -314,7 +325,7 @@ Each slice works end to end before moving on to the next. Closing it updates the
 **v0.2.0** (24 Oct 2026): slices 14 to 25. A real HTTP client (cookies, redirects, compression, forms), what the server says in a 429, English and Spanish, stopping and watching live, the TUI with history, comparison and help, the bandwidth diagnosis, `pick: unique`, the fixed baseline run, and the agent asking for the run with `--ask` while a person confirms it in a window, on Windows and Linux.
 
 **Still open** (real tests; the code is done):
-- Against a remote server (`market-api` on an hourly VPS; Vultr in Santiago or São Paulo chosen, with `sslip.io` instead of a domain; on hold): real TLS (1), compression behind Caddy (14) and the bandwidth diagnosis over a real link (20).
+- ~~Against a remote server: real TLS (1), compression behind Caddy (14) and the bandwidth diagnosis over a real link (20).~~ Done on Oracle Cloud, slice 30 (13 Dec 2026).
 - The skill in a fresh Claude Code session, which loads it on its own (2).
 - The TUI with someone who doesn't know it (23), for later.
 
@@ -386,4 +397,5 @@ Each slice works end to end before moving on to the next. Closing it updates the
 | 24 Oct 2026 | Closed-model saturation by comparing runs with different VUs (`scaling` in `compare`); there, latency changes aren't regressions | ADR-018 §5 |
 | 24 Oct 2026 | Diagnosis settings: rules off and two named margins, by scenario, environment or flag; not signed; recorded and warned about in `compare` | ADR-018 §3 |
 | 24 Oct 2026 | MCP server: each tool runs the same CLI with `--json`; no approve or run without a person; `request_run` is `run --ask` | ADR-019 |
+| 13 Dec 2026 | Diagnosis at a distance: the round trip is its own part of `time_split`; drops with idle VUs are `vus_exhausted`, not the server | ADR-020 |
 | 24 Oct 2026 | All the documentation in English (ADRs, roadmap, studies); the test repos (`market-api`, `shop-api`) public on GitHub; MIT OR Apache-2.0 license files | ADR-016 |
